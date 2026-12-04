@@ -1,6 +1,7 @@
 //! Petites fonctions utilitaires : noms de fichiers, catégories, horloge.
 
 use percent_encoding::percent_decode_str;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -143,10 +144,26 @@ pub fn part_path(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.fleuvepart"))
 }
 
+/// Dossier temporaire d'un flux HLS en cours (un fichier par morceau).
+pub fn hls_temp_dir(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!(".{name}.fleuve-hls"))
+}
+
 /// Trouve un nom libre : « fichier.zip », puis « fichier (1).zip », etc.
-/// Un nom est pris si le fichier final ou son fichier temporaire existe.
+/// Un nom est pris si le fichier final ou un de ses fichiers temporaires existe.
 pub fn unique_name(dir: &Path, name: &str) -> String {
-    let taken = |n: &str| dir.join(n).exists() || part_path(dir, n).exists();
+    unique_name_except(dir, name, &HashSet::new())
+}
+
+/// Comme `unique_name`, en écartant aussi les noms `reserved` : ceux des autres
+/// téléchargements en cours, dont les fichiers n'existent pas encore forcément.
+pub fn unique_name_except(dir: &Path, name: &str, reserved: &HashSet<String>) -> String {
+    let taken = |n: &str| {
+        reserved.contains(n)
+            || dir.join(n).exists()
+            || part_path(dir, n).exists()
+            || hls_temp_dir(dir, n).exists()
+    };
     if !taken(name) {
         return name.to_string();
     }

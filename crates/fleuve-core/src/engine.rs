@@ -8,6 +8,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::StatusCode;
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -188,20 +189,56 @@ pub(crate) async fn probe(inner: &Inner, url: &str, headers: &HeaderMap) -> Resu
     Ok(p)
 }
 
+/// Un seul téléchargement à la fois choisit son nom : deux téléchargements
+/// lancés ensemble ne peuvent pas prendre le même.
+static NAME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Fixe le nom définitif au premier démarrage (Content-Disposition, nom libre).
-pub(crate) fn settle_name(item: &Item, suggested: Option<String>) -> Result<(PathBuf, String)> {
+///
+/// Le nom ne doit être ni un fichier existant, ni celui d'un autre
+/// téléchargement en cours : deux téléchargements du même nom écriraient dans le
+/// même fichier (ou, en HLS, dans le même dossier de morceaux) et mélangeraient
+/// leurs données. Un nom déjà fixé qui entre en conflit (anciennes versions) est
+/// rechoisi, et le téléchargement repart de zéro.
+pub(crate) fn settle_name(inner: &Inner, item: &Item, suggested: Option<String>) -> Result<(PathBuf, String)> {
+    let _guard = NAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dest = item.rec.lock().unwrap().dest_dir.clone();
+    let others: Vec<_> = inner.items.lock().unwrap().iter().cloned().collect();
+    let reserved: HashSet<String> = others
+        .iter()
+        .filter(|o| !std::ptr::eq(&***o, item))
+        .filter_map(|o| {
+            let r = o.rec.lock().unwrap();
+            (r.name_fixed && r.status != Status::Completed && r.dest_dir == dest).then(|| r.file_name.clone())
+        })
+        .collect();
+
     let mut r = item.rec.lock().unwrap();
+    std::fs::create_dir_all(&r.dest_dir)
+        .with_context(|| format!("création du dossier {}", r.dest_dir.display()))?;
+    if r.name_fixed && (reserved.contains(&r.file_name) || r.dest_dir.join(&r.file_name).exists()) {
+        r.name_fixed = false;
+        r.hls_done.clear();
+        r.segments.clear();
+        r.downloaded = 0;
+    }
     if !r.name_fixed {
         if let Some(n) = suggested {
             r.file_name = n;
             r.category = util::category_for(&r.file_name).to_string();
         }
-        std::fs::create_dir_all(&r.dest_dir)
-            .with_context(|| format!("création du dossier {}", r.dest_dir.display()))?;
-        r.file_name = util::unique_name(&r.dest_dir, &r.file_name);
+        r.file_name = util::unique_name_except(&r.dest_dir, &r.file_name, &reserved);
         r.name_fixed = true;
+        // Réserve le nom sur le disque tout de suite.
+        if r.kind == Kind::Hls {
+            std::fs::create_dir_all(util::hls_temp_dir(&r.dest_dir, &r.file_name))?;
+        } else {
+            let part = util::part_path(&r.dest_dir, &r.file_name);
+            if !part.exists() {
+                File::create(&part)?;
+            }
+        }
     }
-    std::fs::create_dir_all(&r.dest_dir)?;
     Ok((r.dest_dir.clone(), r.file_name.clone()))
 }
 
@@ -275,7 +312,7 @@ async fn run_file(inner: &Arc<Inner>, item: &Arc<Item>, token: &CancellationToke
         };
         name
     };
-    let (dir, name) = settle_name(item, suggested)?;
+    let (dir, name) = settle_name(inner, item, suggested)?;
     let part = util::part_path(&dir, &name);
     let final_path = dir.join(&name);
 

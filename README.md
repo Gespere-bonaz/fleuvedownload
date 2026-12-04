@@ -96,7 +96,7 @@ If Fleuve is closed, the browser downloads normally.
 ## Tests
 
 ```bash
-cargo test -p fleuve-core          # 24 tests: segmentation, resume, HLS, video quality, queue, speed limit, link security
+cargo test -p fleuve-core          # 23 unit + 12 integration tests: segmentation, resume, HLS, video quality, unique file names, queue, speed limit, link security, pairing
 cargo run -p fleuve-core --example sans_interface -- ./data ./downloads
 ```
 

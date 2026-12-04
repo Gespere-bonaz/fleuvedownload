@@ -243,6 +243,7 @@
         type: "fleuve-qualities",
         src: video.currentSrc || video.src || "",
         pageUrl: location.href,
+        since: performance.timeOrigin, // chargement de cette page : les flux plus anciens sont ceux d'avant
       });
     } catch (e) {
       res = { ok: false, error: e.message };
@@ -316,6 +317,7 @@
         type: "fleuve-video",
         src,
         pageUrl: location.href,
+        since: performance.timeOrigin,
         title: document.title,
         quality, // undefined : qualité par défaut des options
       });

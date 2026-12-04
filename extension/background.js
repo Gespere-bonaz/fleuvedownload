@@ -71,7 +71,7 @@ function flash(text, color) {
  * 3. flux HLS repéré dans l'onglet → moteur HLS ;
  * 4. sinon → yt-dlp tente de trouver la vidéo dans la page.
  */
-function resolveVideo({ src, pageUrl, tabId }) {
+function resolveVideo({ src, pageUrl, tabId, frameId, documentId, since }) {
   return (async () => {
     if (isVideoSite(pageUrl)) return { url: pageUrl, kind: "site" };
     if (/^https?:/i.test(src) && !isStreamFragment(src)) {
@@ -79,8 +79,22 @@ function resolveVideo({ src, pageUrl, tabId }) {
     }
     if (tabId != null) {
       const list = (await chrome.storage.session.get(`tab:${tabId}`))[`tab:${tabId}`] || [];
-      const best = list.find((m) => m.kind === "hls") || list.find((m) => m.kind === "file");
+      const pick = (l) => l.find((m) => m.kind === "hls") || l.find((m) => m.kind === "file");
+      // 1. Un flux chargé par la page même de cette vidéo (le lecteur et son flux
+      //    sont dans le même cadre).
+      const own = documentId ? pick(list.filter((m) => m.documentId === documentId)) : null;
+      if (own) return { url: own.url, referer: pageUrl, kind: own.kind };
+      // 2. Sinon un flux d'un autre cadre (lecteur dans un worker…), mais jamais un
+      //    flux d'une autre page chargé avant celle-ci, ni d'une page qui occupait
+      //    ce cadre avant : c'est l'épisode précédent, pas celui-ci.
+      const stale = (m) =>
+        m.documentId !== documentId &&
+        ((since && m.at < since) || (frameId != null && m.frameId === frameId && m.documentId));
+      const best = pick(list.filter((m) => !stale(m)));
       if (best) return { url: best.url, referer: pageUrl, kind: best.kind };
+      if (list.some(stale)) {
+        throw new Error("Le flux de cette vidéo n'a pas encore été repéré : lancez la lecture quelques secondes, puis réessayez.");
+      }
     }
     return { url: pageUrl, kind: "site" };
   })();
@@ -103,8 +117,8 @@ async function pageTitle(tabId, fallback, fallbackUrl) {
   return cleanTitle(title || fallback, url);
 }
 
-async function sendVideo({ src, pageUrl, tabId, title, quality }) {
-  const v = await resolveVideo({ src, pageUrl, tabId });
+async function sendVideo({ src, pageUrl, tabId, frameId, documentId, since, title, quality }) {
+  const v = await resolveVideo({ src, pageUrl, tabId, frameId, documentId, since });
   // Les vidéos de sites sont déjà nommées d'après leur vrai titre par yt-dlp.
   const name = v.kind === "site" ? null : await pageTitle(tabId, title, pageUrl);
   return sendToFleuve(v.url, { referer: v.referer ?? null, kind: v.kind, title: name, quality });
@@ -113,8 +127,9 @@ async function sendVideo({ src, pageUrl, tabId, title, quality }) {
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const pageUrl = msg?.pageUrl || sender.url;
   const tabId = sender.tab?.id;
+  const { frameId, documentId } = sender;
   if (msg?.type === "fleuve-video") {
-    sendVideo({ src: msg.src, pageUrl, tabId, title: msg.title, quality: msg.quality })
+    sendVideo({ src: msg.src, pageUrl, tabId, frameId, documentId, since: msg.since, title: msg.title, quality: msg.quality })
       .then(() => {
         flash("↓", "#1b6fd8");
         reply({ ok: true });
@@ -124,7 +139,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   }
   if (msg?.type === "fleuve-qualities") {
     // Qualités proposées par la vidéo survolée (menu « ▾ » du bouton).
-    resolveVideo({ src: msg.src, pageUrl, tabId })
+    resolveVideo({ src: msg.src, pageUrl, tabId, frameId, documentId, since: msg.since })
       .then(async (v) => ({
         ok: true,
         kind: v.kind,
@@ -238,6 +253,9 @@ chrome.webRequest.onHeadersReceived.addListener(
     remember(details.tabId, {
       url: details.url,
       kind,
+      // Cadre et page qui ont chargé ce flux : relie chaque vidéo à son propre flux.
+      frameId: details.frameId,
+      documentId: details.documentId || null,
       type: type.split(";")[0],
       size: Number((header(details, "content-range").split("/")[1] || header(details, "content-length"))) || null,
     });
@@ -249,8 +267,8 @@ chrome.webRequest.onHeadersReceived.addListener(
 async function remember(tabId, media) {
   const key = `tab:${tabId}`;
   const store = await chrome.storage.session.get(key);
-  const list = store[key] || [];
-  if (list.some((m) => m.url === media.url)) return;
+  // Un flux revu passe en tête, avec le cadre qui vient de le charger.
+  const list = (store[key] || []).filter((m) => m.url !== media.url);
   list.unshift({ ...media, at: Date.now() });
   list.length = Math.min(list.length, 30);
   await chrome.storage.session.set({ [key]: list });
