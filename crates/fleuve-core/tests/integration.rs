@@ -272,6 +272,33 @@ async fn hls_best_variant_concatenated() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_videos_with_the_same_title_never_share_a_file() {
+    // Plusieurs épisodes d'une même page ont le même titre : lancés ensemble, ils
+    // doivent recevoir des noms distincts, sinon leurs morceaux se mélangent.
+    let (base, _) = start_server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let m = manager(tmp.path()).await;
+    let variants = ["lo", "hi", "lo"];
+    let ids: Vec<String> = variants
+        .iter()
+        .map(|v| {
+            m.add(AddRequest { url: format!("{base}/hls/{v}/v.m3u8"), title: Some("Série - Saison 1".into()), ..Default::default() })
+                .unwrap()
+        })
+        .collect();
+    let mut names = std::collections::HashSet::new();
+    for (id, variant) in ids.iter().zip(variants) {
+        let st = wait_for(&m, id, 30, |s| matches!(s, Status::Completed | Status::Failed)).await;
+        let v = m.get(id).unwrap();
+        assert_eq!(st, Status::Completed, "{:?}", v.error);
+        assert!(names.insert(v.file_name.clone()), "nom partagé : {}", v.file_name);
+        let expected: Vec<u8> = (0..12).flat_map(|i| seg_bytes(variant, i)).collect();
+        let got = std::fs::read(tmp.path().join("dl").join(&v.file_name)).unwrap();
+        assert!(got == expected, "contenu mélangé dans {}", v.file_name);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn refuses_encrypted_hls_and_reports_404() {
     let (base, _) = start_server().await;
     let tmp = tempfile::tempdir().unwrap();

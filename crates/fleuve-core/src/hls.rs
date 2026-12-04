@@ -135,7 +135,7 @@ pub fn parse_playlist(text: &str, base: &Url) -> Result<Playlist> {
 }
 
 pub(crate) fn temp_dir(dest: &Path, name: &str) -> PathBuf {
-    dest.join(format!(".{name}.fleuve-hls"))
+    crate::util::hls_temp_dir(dest, name)
 }
 
 async fn fetch_text(inner: &Inner, url: &Url, headers: &HeaderMap) -> Result<String> {
@@ -210,7 +210,7 @@ pub(crate) async fn run_hls(inner: &Arc<Inner>, item: &Arc<Item>, token: &Cancel
             r.category = "Vidéos".into();
         }
     }
-    let (dir, name) = settle_name(item, None)?;
+    let (dir, name) = settle_name(inner, item, None)?;
     let tmp = temp_dir(&dir, &name);
     tokio::fs::create_dir_all(&tmp).await?;
 
