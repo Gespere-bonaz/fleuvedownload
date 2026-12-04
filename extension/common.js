@@ -116,22 +116,37 @@ export function fmtSize(n) {
  * Nettoie le titre d'une page pour en faire un nom de fichier : retire le nom du
  * site (« Épisode 12 - Nom du site » → « Épisode 12 ») quand il figure dans le titre.
  */
-export function cleanTitle(title, pageUrl) {
-  const t = (title || "").replace(/\s+/g, " ").trim();
+// Morceaux de titre qui décrivent le site et non la vidéo
+// (« Streaming et catalogage d'animes », « Regarder en ligne gratuitement »…).
+const SLOGAN =
+  /\b(streaming|catalog\w*|regarder|watch\s+online|en\s+ligne|online\s+free|gratuit\w*|free\s+(?:online|streaming)|scans?|t[ée]l[ée]chargement\s+gratuit)\b/i;
+
+/**
+ * Nom propre pour un fichier vidéo à partir du titre de l'onglet :
+ * retire le nom du site et son slogan, remplace « : » par « - » et ajoute
+ * l'épisode quand le titre ne le dit pas.
+ */
+export function cleanTitle(title, pageUrl, episode = null) {
+  let t = (title || "").replace(/\s+/g, " ").trim();
   if (!t) return null;
   const norm = (s) =>
-    s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
   let brand = "";
   try {
     const labels = new URL(pageUrl).hostname.replace(/^www\./, "").split(".");
     brand = norm(labels.length > 1 ? labels[labels.length - 2] : labels[0]);
   } catch {}
-  const parts = t.split(/\s+[|\-–—·»]\s+/);
-  if (parts.length > 1 && brand.length >= 3) {
-    const kept = parts.filter((p) => !norm(p).includes(brand));
-    if (kept.length) return kept.join(" - ");
-  }
-  return t;
+  // « Titre : sous-titre » → « Titre - sous-titre » (« : » est interdit dans un nom de fichier).
+  t = t.replace(/\s*:\s+/g, " - ");
+  const parts = t.split(/\s+[|\-–—·»]\s+/).map((p) => p.trim().replace(/[.\s]+$/, ""));
+  // Le premier morceau est le titre de la vidéo : on le garde toujours.
+  const kept = parts.filter(
+    (p, i) => p && (i === 0 || ((brand.length < 3 || !norm(p).includes(brand)) && !SLOGAN.test(p))),
+  );
+  t = kept.join(" - ");
+  const hasEpisode = /(?:é|e)pisode\s*\d|\bE\d{1,4}\b|\bEp\.?\s*\d/i.test(t);
+  if (episode != null && !hasEpisode) t += ` - Épisode ${String(episode).padStart(2, "0")}`;
+  return t || null;
 }
 
 /** Pages vidéo confiées au moteur yt-dlp de Fleuve (pas de lien direct au fichier). */

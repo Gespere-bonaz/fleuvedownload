@@ -7,6 +7,43 @@
   if (window.__fleuveOverlay) return;
   window.__fleuveOverlay = true;
 
+  // Page principale seulement : l'épisode affiché. Sur beaucoup de sites, il est
+  // choisi dans un menu ou écrit au-dessus du lecteur, mais absent du titre de
+  // l'onglet ; le lecteur, lui, est souvent dans un cadre d'un autre site.
+  if (window === window.top) {
+    chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+      if (msg?.type !== "fleuve-episode") return;
+      try {
+        reply({ episode: findEpisode() });
+      } catch {
+        reply({ episode: null });
+      }
+    });
+  }
+
+  function findEpisode() {
+    const EP = /^\s*(?:é|e)pisode\s*(\d{1,4})\s*$/i;
+    // 1. Menu déroulant d'épisodes : l'option choisie.
+    for (const sel of document.querySelectorAll("select")) {
+      const m = EP.exec(sel.selectedOptions?.[0]?.textContent || "");
+      if (m) return Number(m[1]);
+    }
+    // 2. Texte visible « Épisode 3 » (titre, bouton de menu…).
+    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    let n = 0;
+    for (let node = walker.nextNode(); node && n < 20000; node = walker.nextNode(), n++) {
+      const m = EP.exec(node.nodeValue || "");
+      if (!m) continue;
+      const el = node.parentElement;
+      if (!el || el.closest("option, script, style, [hidden]")) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return Number(m[1]);
+    }
+    // 3. Adresse de la page : …/episode-3, ?ep=3.
+    const u = /(?:[?&](?:ep|episode)=|episode[-_]?)(\d{1,4})(?!\d)/i.exec(location.href);
+    return u ? Number(u[1]) : null;
+  }
+
   const MIN_W = 200;
   const MIN_H = 120;
   const STANDARD_HEIGHTS = [2160, 1440, 1080, 720, 480, 360];

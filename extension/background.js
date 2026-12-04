@@ -114,7 +114,21 @@ async function pageTitle(tabId, fallback, fallbackUrl) {
       url = tab.url || url;
     } catch {}
   }
-  return cleanTitle(title || fallback, url);
+  return cleanTitle(title || fallback, url, await episodeOf(tabId));
+}
+
+/** Numéro d'épisode affiché dans la page principale de l'onglet, s'il y en a un. */
+async function episodeOf(tabId) {
+  if (tabId == null) return null;
+  try {
+    const res = await Promise.race([
+      chrome.tabs.sendMessage(tabId, { type: "fleuve-episode" }, { frameId: 0 }),
+      new Promise((r) => setTimeout(() => r(null), 800)),
+    ]);
+    return Number.isInteger(res?.episode) ? res.episode : null;
+  } catch {
+    return null; // page sans le script (onglet ouvert avant l'installation…)
+  }
 }
 
 async function sendVideo({ src, pageUrl, tabId, frameId, documentId, since, title, quality }) {
